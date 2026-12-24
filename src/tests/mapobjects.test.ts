@@ -63,6 +63,14 @@ test("a return portal (a teleport's way back or a dungeon's exit) keeps the link
   expect([prop(d, "return_of_map"), prop(d, "return_of")]).toEqual([undefined, undefined]);
 });
 
+test("a way out that opens when the dungeon is cleared keeps that as when_cleared, unless the portal leads into a dungeon", () => {
+  const w = world();
+  saveWorldProperties(w, undefined, undefined, undefined, undefined, [{ ...portal, name: "out", dungeonId: null, whenCleared: true }, { ...portal, whenCleared: true }]);
+  const [out, into] = inLayer(w, "Dungeon Portals");
+  expect([prop(out, "kind"), prop(out, "when_cleared")]).toEqual(["dungeon", true]);
+  expect(prop(into, "when_cleared")).toBeUndefined();
+});
+
 test("saving chests leaves the warps alone, and an undefined list leaves its layer alone", () => {
   const w = world();
   saveWorldProperties(w, undefined, [warp]);

@@ -63,3 +63,9 @@ test("the asset server's copy of the zone rules fills a zone's holes", () => {
   const result = cleanZones([{ name: "Town", outline: [square(10, 10, 20), square(15, 15, 3)] }], 100, 100);
   expect("zones" in result && result.zones[0]!.outline).toEqual([square(10, 10, 20)]);
 });
+
+test("a zone keeps a color of its own, and one that is not a color is left off", () => {
+  const result = cleanZones([{ name: "Fen", color: "#AABBCC", outline: [square(0, 0, 5)] }, { name: "Moor", color: "green", outline: [square(10, 10, 5)] }], 100, 100) as any;
+  expect(result.zones[0].color).toBe("#aabbcc");
+  expect("color" in result.zones[1]).toBe(false);
+});

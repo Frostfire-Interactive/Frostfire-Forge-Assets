@@ -582,10 +582,11 @@ export type SavedChest = { name: string; lootTableId: number; resetMinutes: numb
 /**
  * kind dungeon: dungeonId (null when linked to none); kind teleport: target. Mirror other side defaults on. returnOf
  * is set only on a return portal (a teleport's way back, or a dungeon's exit on its map): its source's map and name.
+ * whenCleared is a way out of a dungeon that opens when it is cleared: only on a dungeon portal linked to none.
  */
 export type SavedPortal = {
   name: string; kind: "dungeon" | "teleport"; dungeonId: number | null; mirror: boolean; target: { map: string; x: number; y: number } | null;
-  returnOf: { map: string; name: string } | null;
+  returnOf: { map: string; name: string } | null; whenCleared: boolean;
   x: number; y: number; width: number; height: number;
 };
 
@@ -617,10 +618,11 @@ export function cleanPortalObjects(raw: unknown): SavedPortal[] {
     const link = p?.returnOf;
     const returnOf = typeof link?.map === "string" && link.map.trim() && typeof link?.name === "string" && link.name.trim()
       ? { map: link.map.trim().replace(/\.json$/, ""), name: link.name.trim() } : null;
+    const whenCleared = kind === "dungeon" && dungeonId === null && !returnOf && p?.whenCleared === true;
     const mirror = !(p?.mirror === false || p?.mirror === "false");
     if (!finiteNum(p?.position?.x) || !finiteNum(p?.position?.y)) throw new WorldSaveError(`dungeon portal ${p?.name}: has no position`);
     if (!finiteNum(p?.size?.width) || !finiteNum(p?.size?.height) || p.size.width < 1 || p.size.height < 1) throw new WorldSaveError(`dungeon portal ${p?.name}: needs a size of 1 or more`);
-    return { name: String(p?.name ?? ""), kind, dungeonId, mirror, target, returnOf, x: p.position.x, y: p.position.y, width: p.size.width, height: p.size.height };
+    return { name: String(p?.name ?? ""), kind, dungeonId, mirror, target, returnOf, whenCleared, x: p.position.x, y: p.position.y, width: p.size.width, height: p.size.height };
   });
 }
 
@@ -656,6 +658,7 @@ export const portalProperties = (p: SavedPortal) => [
   ...(p.returnOf ? [
     { name: "return_of_map", type: "string", value: p.returnOf.map }, { name: "return_of", type: "string", value: p.returnOf.name },
   ] : []),
+  ...(p.whenCleared ? [{ name: "when_cleared", type: "bool", value: true }] : []),
 ];
 
 export function saveWorldProperties(world: World, graveyards?: any, warps?: any, zones?: unknown, chests?: unknown, dungeonPortals?: unknown, summoningStones?: unknown): void {

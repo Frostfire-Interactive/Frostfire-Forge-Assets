@@ -92,7 +92,7 @@ function chunk(type: string, body: Uint8Array): Buffer {
 }
 
 /** Encodes 8-bit pixels (`channels` 3 = RGB, 4 = RGBA, row-major) as a PNG. */
-export function encodePng(width: number, height: number, pixels: Uint8Array, channels: 3 | 4 = 4): Buffer {
+export function encodePng(width: number, height: number, pixels: Uint8Array, channels: 3 | 4 = 4, level = 9): Buffer {
   const stride = width * channels, raw = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y++) {
     // filter 1 (Sub): small for flat colour runs
@@ -103,5 +103,5 @@ export function encodePng(width: number, height: number, pixels: Uint8Array, cha
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; ihdr[9] = channels === 4 ? 6 : 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
-  return Buffer.concat([SIGNATURE, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw, { level: 9 })), chunk("IEND", new Uint8Array(0))]);
+  return Buffer.concat([SIGNATURE, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw, { level })), chunk("IEND", new Uint8Array(0))]);
 }

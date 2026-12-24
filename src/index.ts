@@ -12,7 +12,8 @@ import { revalidated } from "./modules/assetversion";
 import mapChanges, { mapEventStream } from "./modules/mapchanges";
 import { addWorld, getWorld, listWorlds, readWorldFile, readChunkTiles, buildWorldChunk, saveWorldChunks, saveWorldProperties, cleanChestObjects, cleanPortalObjects, cleanStoneObjects, chestProperties, portalProperties, stoneProperties, WorldSaveError, WORLD_SYNC_FILES, type WorldSyncFile } from "./modules/worldstore";
 import { cleanZones } from "./modules/zones";
-import { TilesetImages, bakeChunkedWorldMap } from "./modules/worldmap";
+import { TilesetImages, bakeChunkedWorldMap, bakeSharpMap } from "./modules/worldmap";
+import { PICTURE_MIME, PictureError, WorldMapPictures, pictureMap } from "./modules/worldmappictures";
 import { checkTileSoundChanges, getTileSounds, saveTileSounds, type TileSoundChange } from "./modules/tilesounds";
 import { blankTiledMap, checkCreateMap, pngSize, tilesetDefinitions, writeBlankWorld, type CreateMapRequest } from "./modules/mapcreate";
 
@@ -141,6 +142,10 @@ function buildMapChunk(mapData: any, chunkX: number, chunkY: number, chunkSize: 
 
   return JSON.stringify(chunk);
 }
+
+let pictures: WorldMapPictures | null = null;
+/** The world map pictures uploaded in the engine's World Map editor. */
+const worldMapPictures = (): WorldMapPictures => (pictures ??= new WorldMapPictures(getAssetsPath()));
 
 function isUnsafeAssetName(name: string): boolean {
   const trimmed = name.trim();
@@ -1018,6 +1023,68 @@ const routes = {
       }
     }
   },
+  // The world map picture uploaded for a map (worldmaps/<map>.<type>), drawn in place of the baked one. Revalidated by version.
+  "/worldmap-picture": {
+    GET: async (req: Request) => {
+      const name = pictureMap(new URL(req.url).searchParams.get("name"));
+      if (!name) return new Response(JSON.stringify({ error: "Invalid map name" }), { status: 400, headers: CORS_HEADERS });
+      try {
+        const picture = worldMapPictures().get(name);
+        if (!picture) return new Response(JSON.stringify({ error: "World map picture not found" }), { status: 404, headers: CORS_HEADERS });
+        const etag = `"${picture.info.version}"`;
+        const headers = {
+          "Content-Type": PICTURE_MIME[picture.info.type],
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "public, max-age=0, must-revalidate",
+          "ETag": etag,
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type",
+          "Access-Control-Expose-Headers": "ETag",
+        };
+        if (req.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
+        return new Response(new Uint8Array(picture.data), { status: 200, headers: { ...headers, "Content-Length": picture.data.length.toString() } });
+      } catch (error: any) {
+        log.error(`Error serving the world map picture of ${name}: ${error.message}`);
+        return new Response(JSON.stringify({ error: "Internal server error" }), { status: 500, headers: CORS_HEADERS });
+      }
+    }
+  },
+  // Every uploaded world map picture: its map, size and version
+  "/worldmap-pictures": {
+    POST: async (req: Request) => {
+      try {
+        const body = await req.json() as { authKey?: string };
+        if (body?.authKey !== authKey) return new Response(JSON.stringify({ error: "Invalid authentication key" }), { status: 401, headers: CORS_HEADERS });
+        return new Response(JSON.stringify({ success: true, pictures: worldMapPictures().list() }), { status: 200, headers: CORS_HEADERS });
+      } catch (error: any) {
+        log.error(`Error in /worldmap-pictures: ${error.message}`);
+        return new Response(JSON.stringify({ error: "Failed to list the world map pictures" }), { status: 500, headers: CORS_HEADERS });
+      }
+    }
+  },
+  // Keeps a map's uploaded picture (base64), or with none sent takes the one it has away
+  "/save-worldmap-picture": {
+    POST: async (req: Request) => {
+      try {
+        const body = await req.json() as { map?: unknown; data?: unknown; authKey?: string };
+        if (body?.authKey !== authKey) return new Response(JSON.stringify({ error: "Invalid authentication key" }), { status: 401, headers: CORS_HEADERS });
+        if (body.data === null) {
+          const removed = worldMapPictures().remove(body.map);
+          log.info(`[AssetServer] World map picture of ${body.map} ${removed ? "deleted" : "not there to delete"}`);
+          return new Response(JSON.stringify({ success: true, picture: null }), { status: 200, headers: CORS_HEADERS });
+        }
+        if (typeof body.data !== "string" || !body.data) return new Response(JSON.stringify({ error: "No picture was sent." }), { status: 400, headers: CORS_HEADERS });
+        const picture = worldMapPictures().save(body.map, Buffer.from(body.data, "base64"));
+        log.info(`[AssetServer] World map picture of ${picture.map} saved: ${picture.width} x ${picture.height} ${picture.type}`);
+        return new Response(JSON.stringify({ success: true, picture }), { status: 200, headers: CORS_HEADERS });
+      } catch (error: any) {
+        if (error instanceof PictureError) return new Response(JSON.stringify({ error: error.message }), { status: 400, headers: CORS_HEADERS });
+        log.error(`Error in /save-worldmap-picture: ${error.message}`);
+        return new Response(JSON.stringify({ error: "Failed to save the world map picture" }), { status: 500, headers: CORS_HEADERS });
+      }
+    }
+  },
   // The baked full-map image of a map (maps/<map>.worldmap.png): the game's world map view. Revalidated by version.
   "/worldmap": {
     GET: async (req: Request) => {
@@ -1064,6 +1131,34 @@ const routes = {
               if (oldest !== undefined) worldMapPieces.delete(oldest);
             }
           }
+          return new Response(png, { status: 200, headers: { ...headers, "Content-Length": png.length.toString() } });
+        }
+
+        // The sharp image of a map that is no world, drawn from its tiles' own art: baked when it is first asked for
+        if (url.searchParams.has("sharp")) {
+          const map = getWorld(key) ? null : (await assetCache.get("maps") as any[] | null)?.find((m: any) => String(m.name).replace(/\.json$/i, "") === key);
+          const pieceKey = `${key}:${map?.checksum}:sharp`, etag = `"${String(map?.checksum).slice(0, 16)}-sharp6"`;
+          const headers = {
+            "Content-Type": "image/png",
+            "Cache-Control": "public, max-age=0, must-revalidate",
+            "ETag": etag,
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Expose-Headers": "ETag",
+          };
+          if (map && req.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
+          let png = map ? worldMapPieces.get(pieceKey) ?? null : null;
+          if (map && !png) {
+            worldMapImages ??= new TilesetImages(path.join(getAssetsPath(), "tilesets"));
+            png = bakeSharpMap(map.data, worldMapImages);
+            if (png) worldMapPieces.set(pieceKey, png);
+            if (worldMapPieces.size > WORLD_MAP_PIECES_MAX) {
+              const oldest = worldMapPieces.keys().next().value;
+              if (oldest !== undefined) worldMapPieces.delete(oldest);
+            }
+          }
+          if (!png) return new Response(JSON.stringify({ error: "World map not found" }), { status: 404, headers: CORS_HEADERS });
           return new Response(png, { status: 200, headers: { ...headers, "Content-Length": png.length.toString() } });
         }
 

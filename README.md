@@ -103,6 +103,7 @@ A map too large to keep as one JSON file (up to 10240 x 10240 tiles) is a `.worl
 - The game server asks `/world-list` and `/world-file` for a world's manifest and its collision and no-PvP data: the tiles stay here
 - Tile editor saves (`/save-map-chunks`, `/save-map-properties`) rewrite only the packs touched, and a save cut short is repaired when the server next starts
 - `/worldmap?name=` serves a world's map image baked at a reduced scale, and `/worldmap?name=&rx=&ry=` a full-detail piece of it, 1024 tiles a side
+- `/worldmap-picture?name=` serves the picture uploaded for a map in the World Map editor (`worldmaps/<map>.png`, `.jpg` or `.webp` in the assets folder), drawn in place of the baked image; `/worldmap-pictures` lists them and `/save-worldmap-picture` keeps or deletes one (both need the auth key)
 
 ---
 

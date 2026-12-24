@@ -6,6 +6,8 @@ export interface MapZone {
   music?: string;
   /** "desert" draws a sandstorm, "snow" a blizzard; the generator also writes words such as "forest". */
   kind?: string;
+  /** The color the world map paints it in, "#rrggbb"; without one it has the color of its kind (a game setting). */
+  color?: string;
   /** Worked out from the outline, never taken from the sender. */
   bbox: { x: number; y: number; w: number; h: number };
   /** Rings of [x, y], each one an area of the zone. A ring inside another one is left out (fillHoles), so a zone has no holes. */
@@ -17,6 +19,7 @@ export interface MapZone {
 export const ZONE_LIMITS = { zones: 256, minPoints: 3, maxPoints: 512, name: 64, text: 80, kind: 32, music: 128 };
 
 const KIND = /^[a-z]{1,32}$/;
+const COLOR = /^#[0-9a-f]{6}$/i;
 const MUSIC = /^[a-z0-9 _\-.()']{1,128}$/;
 
 /** Whether a point is inside a ring or on its border. */
@@ -58,7 +61,7 @@ function cleanZone(raw: any, widthTiles: number, heightTiles: number): MapZone |
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   if (!name) return "A zone has no name";
   if (name.length > ZONE_LIMITS.name) return `Zone ${name.slice(0, 20)}... has a name longer than ${ZONE_LIMITS.name} characters`;
-  const { bbox: _bbox, outline: rawOutline, text: rawText, music: rawMusic, kind: rawKind, name: _name, ...rest } = raw;
+  const { bbox: _bbox, outline: rawOutline, text: rawText, music: rawMusic, kind: rawKind, color: rawColor, name: _name, ...rest } = raw;
   const text = typeof rawText === "string" ? rawText.trim() : "";
   if (text.length > ZONE_LIMITS.text) return `Zone ${name} has text longer than ${ZONE_LIMITS.text} characters`;
   const music = typeof rawMusic === "string" ? rawMusic.trim().toLowerCase() : "";
@@ -86,6 +89,8 @@ function cleanZone(raw: any, widthTiles: number, heightTiles: number): MapZone |
   if (text) zone.text = text;
   if (music) zone.music = music;
   if (typeof rawKind === "string" && rawKind) zone.kind = rawKind;
+  // Only paint: one that is not a color is left off, and the zone kept.
+  if (typeof rawColor === "string" && COLOR.test(rawColor.trim())) zone.color = rawColor.trim().toLowerCase();
   return zone;
 }
 

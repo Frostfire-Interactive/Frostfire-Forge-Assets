@@ -5,9 +5,10 @@ permissions:
     packages: write
 
 # Pushes to main build the development image and run its health check.
-# A release (production image, GitHub Release, hosting bundle, Octopus deploy)
-# happens only when a vMAJOR.MINOR.PATCH tag on main is pushed, for example:
-#   git tag v1.1.0 && git push origin v1.1.0
+# When they pass, the commit is tagged with the next version, which starts its release
+# (production image, GitHub Release, hosting bundle, Octopus deploy) as a run of its own.
+# To choose the version yourself, push a vMAJOR.MINOR.PATCH tag together with the commit:
+#   git tag v1.1.0 && git push origin main v1.1.0
 # Tag pushes ignore the paths filter.
 on:
     push:
@@ -109,7 +110,7 @@ jobs:
                 cache-to: type=gha,mode=max
                 build-args: |
                     VERSION=${{ github.sha }}
-                    BUILD_DATE=${{ github.event.head_commit.timestamp }}
+                    BUILD_DATE=${{ github.event.head_commit.timestamp || github.event.repository.pushed_at }}
 
             - name: Start Docker Container
               run: |
@@ -155,7 +156,55 @@ jobs:
                 platforms: linux/amd64,linux/arm64
                 build-args: |
                     VERSION=${{ github.sha }}
-                    BUILD_DATE=${{ github.event.head_commit.timestamp }}
+                    BUILD_DATE=${{ github.event.head_commit.timestamp || github.event.repository.pushed_at }}
+
+    # After a push to main passed: gives the commit the next version and starts its release.
+    # The patch number goes up by one, and after 9 the minor number does (v1.4.9, then v1.5.0).
+    # A commit that already has a version tag keeps it, so a tag pushed with the commit decides the version.
+    tag-release:
+        name: Tag the Next Version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        runs-on: ubuntu-latest
+        needs: [publish-docker]
+        permissions:
+            contents: write
+            actions: write
+        steps:
+            - name: Checkout Repository
+              uses: actions/checkout@v6.0.2
+              with:
+                fetch-depth: 0
+
+            - name: Tag and Start the Release
+              env:
+                GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                IS_VERSION='^v[0-9]+\.[0-9]+\.[0-9]+$'
+                TAG=$(git tag --points-at "$GITHUB_SHA" | grep -E "$IS_VERSION" | sort -V | tail -n 1)
+                if [ -n "$TAG" ]; then
+                  echo "This commit is already tagged $TAG"
+                else
+                  LAST=$(git tag --list | grep -E "$IS_VERSION" | sort -V | tail -n 1)
+                  LAST="${LAST:-v0.0.0}"
+                  IFS=. read -r MAJOR MINOR PATCH <<< "${LAST#v}"
+                  if [ "$PATCH" -ge 9 ]; then
+                    TAG="v$MAJOR.$((MINOR + 1)).0"
+                  else
+                    TAG="v$MAJOR.$MINOR.$((PATCH + 1))"
+                  fi
+                  git push origin "$GITHUB_SHA:refs/tags/$TAG"
+                  echo "Tagged $TAG, after $LAST"
+                fi
+
+                # A tag pushed with the workflow's own token starts no run, so the release is started here.
+                # One pushed by hand has started its own.
+                RUNS=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$TAG" --json databaseId --jq length)
+                if [ "$RUNS" -gt 0 ]; then
+                  echo "The release of $TAG was already started"
+                else
+                  gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+                  echo "Started the release of $TAG"
+                fi
 
     publish-production:
         name: Build and Publish Production Docker Image
@@ -211,7 +260,7 @@ jobs:
                 build-args: |
                     VERSION=${{ env.RELEASE_VERSION }}
                     REVISION=${{ github.sha }}
-                    BUILD_DATE=${{ github.event.head_commit.timestamp }}
+                    BUILD_DATE=${{ github.event.head_commit.timestamp || github.event.repository.pushed_at }}
 
             - name: Verify Production Image Contains No Secrets
               run: |
@@ -240,7 +289,7 @@ jobs:
                 build-args: |
                     VERSION=${{ env.RELEASE_VERSION }}
                     REVISION=${{ github.sha }}
-                    BUILD_DATE=${{ github.event.head_commit.timestamp }}
+                    BUILD_DATE=${{ github.event.head_commit.timestamp || github.event.repository.pushed_at }}
 
     create-release:
         name: Create GitHub Release

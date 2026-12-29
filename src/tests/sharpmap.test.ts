@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { TilesetImages, bakeSharpMap } from "../modules/worldmap";
+import { TilesetImages, bakeSharpMap, bakeSpot } from "../modules/worldmap";
 import { decodePng, encodePng } from "../modules/png";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sharpmap-"));
@@ -43,6 +43,18 @@ describe("the sharp image of a map", () => {
     const png = bakeSharpMap(map(n, n, [layer("Ground", grid((x) => (x === 8 ? 1 : 0))), layer("Collisions", grid((x) => (x === 8 ? 0 : 1))), portal]), new TilesetImages(dir))!;
     const image = decodePng(png);
     expect(image.data[(4 * image.width + 25 * 8) * 4 + 3]).toBe(255);
+  });
+
+  test("a spot of a map is that piece alone, moved in from an edge it would hang over", () => {
+    const columns = (n: number) => Array.from({ length: n * n }, (_, k) => (k % n === 40 ? 2 : 1)), big = { ...map(50, 50, [layer("Ground", columns(50)), layer("Collisions", new Array(2500).fill(2))]), tilewidth: 16 };
+    const spot = (x: number, y: number, wide: number) => bakeSpot(big, new TilesetImages(dir), { x, y, wide });
+    const png = spot(38 * 16, 5 * 16, 4 * 16)!;
+    expect(decodePng(png)).toMatchObject({ width: 32, height: 32 });
+    expect([at(png, 2, 2), at(png, 18, 2)]).toEqual([[200, 0, 0], [0, 0, 200]]);
+    // (the last four columns: 46 to 49)
+    expect(at(spot(49 * 16, 0, 4 * 16)!, 18, 2)).toEqual([200, 0, 0]);
+    expect(decodePng(spot(0, 0, 999_999)!).width).toBe(256);
+    expect([spot(-5, 0, 64), spot(9999, 0, 64), spot(NaN, 0, 64), spot(0, 0, NaN)]).toEqual([null, null, null, null]);
   });
 
   test("a larger map has smaller tiles, and one too large has no sharp image", () => {

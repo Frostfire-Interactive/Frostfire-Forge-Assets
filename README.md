@@ -13,7 +13,7 @@ Frostfire Forge Assets is a dedicated server for managing and distributing game 
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/github/actions/workflow/status/Frostfire-Interactive/Frostfire-Forge-Assets/release.yml?branch=main&label=Docker&style=flat-square" alt="Docker">
+  <img src="https://img.shields.io/github/actions/workflow/status/Frostfire-Interactive/Frostfire-Forge-Assets/production-release.yml?branch=main&label=Docker&style=flat-square" alt="Docker">
   <img src="https://img.shields.io/badge/status-Beta-blue?style=flat-square&label=Status" alt="Beta">
   <img src="https://img.shields.io/github/stars/Frostfire-Interactive/Frostfire-Forge?style=flat-square&label=Stars&color=tomato" alt="GitHub Stars">
 </p>

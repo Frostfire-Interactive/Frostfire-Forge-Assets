@@ -1,0 +1,30 @@
+name: PR Pre-Merge Check
+
+on:
+  pull_request:
+    branches:
+      - development
+
+concurrency:
+  group: 'pr-check-${{ github.ref }}'
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6.0.2
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run Unit Tests
+        run: bun test --parallel
+
+      - name: Run Type Checking
+        run: bun check

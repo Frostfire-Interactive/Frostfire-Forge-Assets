@@ -1,0 +1,237 @@
+name: Release Pipeline
+
+# A push to main is tested, gets the next version, is published and then deployed, all in this one run.
+# To choose the version yourself, push a vMAJOR.MINOR.PATCH tag together with the commit:
+#   git tag v1.5.0 && git push --atomic origin main v1.5.0
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'Dockerfile.*'
+      - 'docker-compose*.yml'
+
+permissions:
+  contents: write
+  packages: write
+
+# One release at a time, and a running one is never cancelled.
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
+
+# (the development image has the name without -prod)
+env:
+  IMAGE: ghcr.io/frostfire-interactive/frostfire-forge-assets-prod
+
+jobs:
+  test-container:
+    name: Test the Asset Server Container
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6.0.2
+
+      - name: Start with Docker Compose
+        run: docker compose --env-file .env.development -f src/docker/docker-compose.dev.yml up -d --build
+
+      - name: Wait Until It Answers
+        run: |
+          for i in {1..60}; do
+            if curl -sf http://localhost:8000/status > /dev/null; then
+              echo "The asset server answers"
+              exit 0
+            fi
+            echo "Waiting for the asset server... ($i/60)"
+            sleep 2
+          done
+          echo "The asset server did not answer"
+          docker compose --env-file .env.development -f src/docker/docker-compose.dev.yml logs
+          exit 1
+
+      - name: Cleanup
+        if: always()
+        run: docker compose --env-file .env.development -f src/docker/docker-compose.dev.yml down
+
+  # Gives the tested commit the next version and tags it with that.
+  # The patch number goes up by one, and after 9 the minor number does (v1.4.9, then v1.5.0).
+  # A commit that already has a version tag keeps it.
+  version:
+    name: Tag the Next Version
+    runs-on: ubuntu-latest
+    needs: [test-container]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 0
+
+      - name: Tag the Commit
+        id: version
+        run: |
+          IS_VERSION='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          TAG=$(git tag --points-at "$GITHUB_SHA" | grep -E "$IS_VERSION" | sort -V | tail -n 1)
+          if [ -n "$TAG" ]; then
+            echo "This commit is already tagged $TAG"
+          else
+            LAST=$(git tag --list | grep -E "$IS_VERSION" | sort -V | tail -n 1)
+            LAST="${LAST:-v0.0.0}"
+            IFS=. read -r MAJOR MINOR PATCH <<< "${LAST#v}"
+            if [ "$PATCH" -ge 9 ]; then
+              TAG="v$MAJOR.$((MINOR + 1)).0"
+            else
+              TAG="v$MAJOR.$MINOR.$((PATCH + 1))"
+            fi
+            git push origin "$GITHUB_SHA:refs/tags/$TAG"
+            echo "Tagged $TAG, after $LAST"
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  publish-production:
+    name: Build and Publish Production Docker Image
+    runs-on: ubuntu-latest
+    needs: [version]
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6.0.2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.0.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4.1.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify Release Version Is Unused
+        run: |
+          IMAGE="${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}"
+          if docker buildx imagetools inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "❌ $IMAGE is already published. Published versions never change: push a new commit to release again."
+            exit 1
+          fi
+          echo "✅ $IMAGE is not published yet"
+
+      - name: Build Production Image
+        uses: docker/build-push-action@v7.1.0
+        with:
+          context: .
+          file: ./src/docker/Dockerfile.prod
+          target: production
+          push: false
+          load: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}
+          cache-from: type=gha,scope=production
+          cache-to: type=gha,mode=max,scope=production
+          build-args: |
+            VERSION=${{ env.RELEASE_VERSION }}
+            REVISION=${{ github.sha }}
+            BUILD_DATE=${{ github.event.head_commit.timestamp }}
+
+      - name: Verify Production Image Contains No Secrets
+        run: |
+          IMAGE="${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}"
+          FOUND=$(docker run --rm --entrypoint sh "$IMAGE" -c "find /app -path /app/node_modules -prune -o \( -name '.env*' -o -name '*.pem' -o -name '*.key' -o -name '*.pfx' -o -name '*.p12' -o -type f -path '/app/src/certs/*' ! -name '.gitkeep' \) -print")
+          if [ -n "$FOUND" ]; then
+            echo "❌ Production image contains env files, keys or certificates. Not publishing."
+            echo "$FOUND"
+            exit 1
+          fi
+          echo "✅ No env files, keys or certificates in the production image"
+
+      - name: Push Production Image
+        uses: docker/build-push-action@v7.1.0
+        with:
+          context: .
+          file: ./src/docker/Dockerfile.prod
+          target: production
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha,scope=production
+          cache-to: type=gha,mode=max,scope=production
+          build-args: |
+            VERSION=${{ env.RELEASE_VERSION }}
+            REVISION=${{ github.sha }}
+            BUILD_DATE=${{ github.event.head_commit.timestamp }}
+
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [version, publish-production]
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The notes list what is new since the last full release, not since the last pre-release of development.
+          LAST=$(gh release view --repo "${{ github.repository }}" --json tagName --jq .tagName)
+          gh release create "v${{ env.RELEASE_VERSION }}" \
+            --repo "${{ github.repository }}" \
+            --verify-tag \
+            --title "v${{ env.RELEASE_VERSION }}" \
+            --notes "Docker image: ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}" \
+            --generate-notes \
+            --notes-start-tag "$LAST"
+
+  hosting-bundle:
+    name: Start the Hosting Bundle
+    runs-on: ubuntu-latest
+    needs: [create-release]
+    steps:
+      - name: Start Release Bundle in Frostfire-Forge-Hosting
+        env:
+          GH_TOKEN: ${{ secrets.FFH_HOSTING_DISPATCH_TOKEN }}
+        run: |
+          # The hosting panel's update bundle is made now, instead of at its next scheduled run.
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::FFH_HOSTING_DISPATCH_TOKEN is not set, so the bundle is made at the Hosting repository's next scheduled run"
+            exit 0
+          fi
+          gh workflow run "Release Bundle" --repo Frostfire-Interactive/Frostfire-Forge-Hosting
+
+  deploy:
+    name: Octopus Deployment
+    runs-on: ubuntu-latest
+    env:
+      OCTOPUS_SPACE: 'Default'
+      OCTOPUS_API_KEY: ${{ secrets.OCTOPUS_API_KEY }}
+      OCTOPUS_URL: ${{ secrets.OCTOPUS_URL }}
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+    permissions:
+      id-token: write
+    needs: [version, publish-production]
+    steps:
+    - name: Create a release in Octopus Deploy 🐙
+      uses: OctopusDeploy/create-release-action@v3
+      with:
+        project: 'Frostfire Forge Assets'
+        release_number: ${{ env.RELEASE_VERSION }}
+
+    - name: Deploy a release in Octopus Deploy 🐙
+      id: deploy_release
+      uses: OctopusDeploy/deploy-release-action@v3
+      with:
+        project: 'Frostfire Forge Assets'
+        release_number: ${{ env.RELEASE_VERSION }}
+        environments: |
+            Production
+    - name: Await task in Octopus Deploy 🐙
+      id: await_task_in_octopus_deploy
+      uses: OctopusDeploy/await-task-action@v4
+      with:
+        server_task_id: ${{ fromJson(steps.deploy_release.outputs.server_tasks)[0].serverTaskId }}

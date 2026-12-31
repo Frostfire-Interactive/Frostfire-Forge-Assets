@@ -100,6 +100,27 @@ export function bakeSharpMap(map: any, images: TilesetImages): Buffer | null {
   return reached && !inRock(px, reached, W, H, size) ? encodePng(W * size, H * size, wayThrough(px, farFrom(reached, W, H), W, H, size), 4, 6) : encodePng(W * size, H * size, px, 3, 6);
 }
 
+/** The most tiles a side a picture of a spot shows. */
+const SPOT_TILES = 32;
+
+/** A square piece of a map as a picture: `wide` px of the map (its own px) with its corner at x, y. Null when it is not on the map. */
+export function bakeSpot(map: any, images: TilesetImages, at: { x: number; y: number; wide: number }): Buffer | null {
+  const W = Number(map.width) || 0, H = Number(map.height) || 0, side = Number(map.tilewidth) || 16;
+  const n = Math.min(SPOT_TILES, W, H, Math.round(at.wide / side)), left = Math.floor(at.x / side), top = Math.floor(at.y / side);
+  if (!(n >= 1) || !(left >= 0 && top >= 0 && left < W && top < H)) return null;
+  const x0 = Math.min(left, W - n), y0 = Math.min(top, H - n);
+  const layers = (map.layers ?? []).filter((layer: any) => layer?.type === "tilelayer").map((layer: any) => {
+    const data = new Array<number>(n * n).fill(0);
+    const chunks = Array.isArray(layer.chunks) ? layer.chunks : Array.isArray(layer.data) ? [{ x: 0, y: 0, width: W, data: layer.data }] : [];
+    for (const chunk of chunks) {
+      const wide = Number(chunk.width) || W, cx = Number(chunk.x) || 0, cy = Number(chunk.y) || 0, high = Math.ceil((chunk.data?.length ?? 0) / wide);
+      for (let y = Math.max(y0, cy); y < Math.min(y0 + n, cy + high); y++) for (let x = Math.max(x0, cx); x < Math.min(x0 + n, cx + wide); x++) data[(y - y0) * n + x - x0] = chunk.data[(y - cy) * wide + x - cx] ?? 0;
+    }
+    return { ...layer, chunks: undefined, data };
+  });
+  return encodePng(n * SHARP_TILE, n * SHARP_TILE, drawTiles({ ...map, width: n, height: n, layers }, images, SHARP_TILE).px, 3, 6);
+}
+
 /** Ground darker than this (0 to 255) is solid rock, which the world map leaves out itself. */
 const ROCK_LIGHT = 30;
 

@@ -12,7 +12,7 @@ import { revalidated } from "./modules/assetversion";
 import mapChanges, { mapEventStream } from "./modules/mapchanges";
 import { addWorld, getWorld, listWorlds, readWorldFile, readChunkTiles, buildWorldChunk, saveWorldChunks, saveWorldProperties, cleanChestObjects, cleanPortalObjects, cleanStoneObjects, chestProperties, portalProperties, stoneProperties, WorldSaveError, WORLD_SYNC_FILES, type WorldSyncFile } from "./modules/worldstore";
 import { cleanZones } from "./modules/zones";
-import { TilesetImages, bakeChunkedWorldMap, bakeSharpMap } from "./modules/worldmap";
+import { TilesetImages, bakeChunkedWorldMap, bakeSharpMap, bakeSpot } from "./modules/worldmap";
 import { PICTURE_MIME, PictureError, WorldMapPictures, pictureMap } from "./modules/worldmappictures";
 import { checkTileSoundChanges, getTileSounds, saveTileSounds, type TileSoundChange } from "./modules/tilesounds";
 import { blankTiledMap, checkCreateMap, pngSize, tilesetDefinitions, writeBlankWorld, type CreateMapRequest } from "./modules/mapcreate";
@@ -62,6 +62,8 @@ const WORLD_READ_ONLY = "A world cannot be replaced whole";
 const WORLD_MAP_REGION = 1024;
 const WORLD_MAP_PIECES_MAX = 64;
 const worldMapPieces = new Map<string, Buffer>();
+const SPOTS_MAX = 512;
+const spotPictures = new Map<string, Buffer>();
 let worldMapImages: TilesetImages | null = null;
 
 function acceptsGzip(req: Request): boolean {
@@ -1131,6 +1133,33 @@ const routes = {
               if (oldest !== undefined) worldMapPieces.delete(oldest);
             }
           }
+          return new Response(png, { status: 200, headers: { ...headers, "Content-Length": png.length.toString() } });
+        }
+
+        // A small square piece of a map that is no world: `spot` is its corner and its side, in px of the map
+        const spot = url.searchParams.get("spot");
+        if (spot !== null) {
+          const [x, y, wide] = spot.split(",").map(Number) as [number, number, number];
+          const map = getWorld(key) ? null : (await assetCache.get("maps") as any[] | null)?.find((m: any) => String(m.name).replace(/\.json$/i, "") === key);
+          const spotKey = `${key}:${map?.checksum}:${x}:${y}:${wide}`, etag = `"${String(map?.checksum).slice(0, 16)}-${x}-${y}-${wide}"`;
+          const headers = {
+            "Content-Type": "image/png",
+            "Cache-Control": "public, max-age=0, must-revalidate",
+            "ETag": etag,
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Expose-Headers": "ETag",
+          };
+          if (map && req.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
+          let png = map ? spotPictures.get(spotKey) ?? null : null;
+          if (map && !png) {
+            worldMapImages ??= new TilesetImages(path.join(getAssetsPath(), "tilesets"));
+            png = bakeSpot(map.data, worldMapImages, { x, y, wide });
+            if (png) spotPictures.set(spotKey, png);
+            if (spotPictures.size > SPOTS_MAX) spotPictures.delete(spotPictures.keys().next().value!);
+          }
+          if (!png) return new Response(JSON.stringify({ error: "World map not found" }), { status: 404, headers: CORS_HEADERS });
           return new Response(png, { status: 200, headers: { ...headers, "Content-Length": png.length.toString() } });
         }
 
